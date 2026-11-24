@@ -81,10 +81,12 @@ describe("pageStore metadata loading and refresh", () => {
       virtualPages: {},
       virtualPageKeys: [],
       eagerLoadPageKeys: [],
+      eagerLoadSearchTags: null,
     });
     usePreferencesStore.setState({ eagerLoadThreshold: THRESHOLD });
     useSearchStore.setState({
       searchTags: ["inbox"],
+      searchedTags: ["inbox"],
       searchSort: SortFilesBy.IMPORT_TIME,
       searchAscending: false,
       searchResults: Array.from({ length: FILE_COUNT }, (_, i) => i + 1),
@@ -150,10 +152,14 @@ describe("pageStore metadata loading and refresh", () => {
     expect(usePageStore.getState().loadedFileCount).toBe(2);
     expect(usePageStore.getState().isLoadingFiles).toBe(false);
 
-    // Empty searchTags preserves manually added search-tab files without calling searchFiles.
+    // No active query (searchedTags === null) preserves manually added files even if searchTags has unsubmitted input.
     searchFiles.mockClear();
     usePageStore.setState({ activePageKey: null, fileIds: [] });
-    useSearchStore.setState({ searchTags: [], searchResults: [42, 43] });
+    useSearchStore.setState({
+      searchTags: ["unsubmitted"],
+      searchedTags: null,
+      searchResults: [42, 43],
+    });
     usePageStore.setState({
       activePageKey: SEARCH_PAGE_KEY,
       pageType: "search",
@@ -298,23 +304,72 @@ describe("pageStore metadata loading and refresh", () => {
     expect(usePageStore.getState().isLoadingPaused).toBe(false);
   });
 
-  it("remembers resumed large pages across loads and prunes keys on tag change, pause, delete, and cap", async () => {
+  it("binds search exemptions to displayed results, snapshots pause eligibility, and prunes keys on pause, delete, and cap", async () => {
     const loadPromise = startSearchLoad();
     await vi.waitFor(() =>
       expect(usePageStore.getState().isLoadingPaused).toBe(true),
     );
+    // With autoSearch off, editing searchTags before resuming still binds the exemption to displayed results ("inbox").
+    useSearchStore.getState().actions.setSearchTags(["rating:safe"]);
     usePageStore.getState().actions.setIsLoadingPaused(false);
     await loadPromise;
     expect(usePageStore.getState().loadedFileCount).toBe(FILE_COUNT);
     expect(usePageStore.getState().eagerLoadPageKeys).toEqual([
       SEARCH_PAGE_KEY,
     ]);
+    expect(usePageStore.getState().eagerLoadSearchTags).toEqual(["inbox"]);
 
-    // Remembered page loads straight through on the next load, then forgets on tag change.
-    await startSearchLoad();
-    expect(usePageStore.getState().loadedFileCount).toBe(FILE_COUNT);
-    useSearchStore.getState().actions.setSearchTags(["rating:safe"]);
+    // Reloading "inbox" stays remembered even if searchTags or remembered keys change mid-load.
+    let resolveChunk1!: (value: ReturnType<typeof metadataResponse>) => void;
+    vi.spyOn(client, "getFileMetadata").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveChunk1 = resolve;
+        }),
+    );
+    const rememberedLoad = startSearchLoad();
+    useSearchStore.getState().actions.setSearchTags(["another:tag"]);
+    expect(usePageStore.getState().eagerLoadPageKeys).toEqual([
+      SEARCH_PAGE_KEY,
+    ]);
+    usePageStore.getState().actions.clearEagerLoadPageKeys();
     expect(usePageStore.getState().eagerLoadPageKeys).toEqual([]);
+    expect(usePageStore.getState().eagerLoadSearchTags).toBeNull();
+    resolveChunk1(
+      metadataResponse(Array.from({ length: 256 }, (_, i) => i + 1)),
+    );
+    await rememberedLoad;
+    expect(usePageStore.getState().loadedFileCount).toBe(FILE_COUNT);
+
+    // Running the new query ("another:tag") prunes the old "inbox" exemption and pauses at threshold.
+    usePageStore.setState({
+      eagerLoadPageKeys: [SEARCH_PAGE_KEY],
+      eagerLoadSearchTags: ["inbox"],
+    });
+    vi.spyOn(client, "searchFiles").mockResolvedValueOnce({
+      version: 1,
+      hydrus_version: 1,
+      file_ids: Array.from({ length: FILE_COUNT }, (_, i) => i + 1),
+    });
+    await useSearchStore.getState().actions.performSearch();
+    await vi.waitFor(() =>
+      expect(usePageStore.getState().isLoadingPaused).toBe(true),
+    );
+    expect(usePageStore.getState().eagerLoadPageKeys).toEqual([]);
+    expect(usePageStore.getState().eagerLoadSearchTags).toBeNull();
+
+    // Resuming and re-pausing search updates eagerLoadSearchTags, and 50-key eviction clears it.
+    usePageStore.getState().actions.setIsLoadingPaused(false);
+    expect(usePageStore.getState().eagerLoadSearchTags).toEqual([
+      "another:tag",
+    ]);
+    usePageStore.getState().actions.setIsLoadingPaused(true);
+    expect(usePageStore.getState().eagerLoadSearchTags).toBeNull();
+    usePageStore.getState().actions.setIsLoadingPaused(false);
+    usePageStore.getState().actions.cancelCurrentPageLoad();
+    await vi.waitFor(() =>
+      expect(usePageStore.getState().isLoadingFiles).toBe(false),
+    );
 
     for (let i = 1; i <= 55; i++) {
       usePageStore.setState({
@@ -322,9 +377,17 @@ describe("pageStore metadata loading and refresh", () => {
         totalFileCount: THRESHOLD + 1,
       });
       usePageStore.getState().actions.setIsLoadingPaused(false);
+      if (i === 49) {
+        expect(usePageStore.getState().eagerLoadSearchTags).toEqual([
+          "another:tag",
+        ]);
+      }
     }
     expect(usePageStore.getState().eagerLoadPageKeys).toHaveLength(50);
-    expect(usePageStore.getState().eagerLoadPageKeys).not.toContain("page-1");
+    expect(usePageStore.getState().eagerLoadPageKeys).not.toContain(
+      SEARCH_PAGE_KEY,
+    );
+    expect(usePageStore.getState().eagerLoadSearchTags).toBeNull();
 
     usePageStore.getState().actions.setIsLoadingPaused(true);
     expect(usePageStore.getState().eagerLoadPageKeys).not.toContain("page-55");

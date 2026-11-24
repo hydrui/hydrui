@@ -67,6 +67,7 @@ interface PersistedState {
   selectedPageKeys: string[];
   // Pages resumed past eagerLoadThreshold, remembered across reloads.
   eagerLoadPageKeys: string[];
+  eagerLoadSearchTags: string[] | null;
 }
 
 interface MetadataLoadController {
@@ -271,6 +272,22 @@ export const usePageStore = create<PageState>()(
       };
       stopSupersededSearchLoad = stopCurrentLoadAndCondense;
 
+      const isPageEagerLoadRemembered = (state: PageState, pageKey: string) => {
+        if (!state.eagerLoadPageKeys.includes(pageKey)) {
+          return false;
+        }
+        if (pageKey !== SEARCH_PAGE_KEY) {
+          return true;
+        }
+        const { searchedTags } = useSearchStore.getState();
+        const rememberedTags = state.eagerLoadSearchTags ?? null;
+        return (
+          rememberedTags !== null &&
+          searchedTags !== null &&
+          areStringArraysEqual(rememberedTags, searchedTags)
+        );
+      };
+
       // Helper function to update state with file IDs
       const updateWithFileIds = async (
         fileIds: number[],
@@ -314,7 +331,7 @@ export const usePageStore = create<PageState>()(
           0,
           usePreferencesStore.getState().eagerLoadThreshold,
         );
-        const isRemembered = state.eagerLoadPageKeys.includes(pageKey);
+        const isRemembered = isPageEagerLoadRemembered(state, pageKey);
         const splitAt =
           !isRemembered &&
           initialThreshold > 0 &&
@@ -470,7 +487,7 @@ export const usePageStore = create<PageState>()(
         let loadedFileCount = 0;
         let processedFileCount = 0;
         const startPaused = initialThreshold === 0 && !isRemembered;
-        let hasAutoPaused = startPaused;
+        let hasAutoPaused = startPaused || isRemembered;
         set({
           error: null,
           fileIds,
@@ -518,7 +535,7 @@ export const usePageStore = create<PageState>()(
                   0,
                   usePreferencesStore.getState().eagerLoadThreshold,
                 ) &&
-              !get().eagerLoadPageKeys.includes(pageKey)
+              !isPageEagerLoadRemembered(get(), pageKey)
             ) {
               hasAutoPaused = true;
               set({ isLoadingPaused: true });
@@ -531,6 +548,9 @@ export const usePageStore = create<PageState>()(
                 get().activePageKey !== pageKey
               ) {
                 return;
+              }
+              if (!get().isLoadingPaused) {
+                hasAutoPaused = true;
               }
             }
 
@@ -724,6 +744,7 @@ export const usePageStore = create<PageState>()(
         metadataLoadController: null,
         startupInitialized: false,
         eagerLoadPageKeys: [],
+        eagerLoadSearchTags: null,
 
         actions: {
           initializeStartup: async () => {
@@ -925,11 +946,20 @@ export const usePageStore = create<PageState>()(
                   return;
                 }
                 // Preserve manually uploaded files on the search tab when no query is active.
-                if (useSearchStore.getState().searchTags.length === 0) {
+                const { searchedTags, searchResults, searchTags } =
+                  useSearchStore.getState();
+                const refreshTags =
+                  searchedTags ??
+                  (searchResults.length === 0 && searchTags.length > 0
+                    ? searchTags
+                    : null);
+                if (refreshTags === null) {
                   break;
                 }
                 const prevUpdate = pendingSearchUpdate;
-                await useSearchStore.getState().actions.performSearch();
+                await useSearchStore
+                  .getState()
+                  .actions.performSearch(refreshTags);
                 if (pendingSearchUpdate && pendingSearchUpdate !== prevUpdate) {
                   await pendingSearchUpdate;
                 }
@@ -1506,6 +1536,9 @@ export const usePageStore = create<PageState>()(
                   eagerLoadPageKeys: state.eagerLoadPageKeys.filter(
                     (key) => key !== activePageKey,
                   ),
+                  ...(activePageKey === SEARCH_PAGE_KEY
+                    ? { eagerLoadSearchTags: null }
+                    : {}),
                 };
               }
               const threshold = Math.max(
@@ -1515,14 +1548,28 @@ export const usePageStore = create<PageState>()(
               if (totalFileCount <= threshold) {
                 return { isLoadingPaused: nextPaused };
               }
+              const searchedTags =
+                activePageKey === SEARCH_PAGE_KEY
+                  ? useSearchStore.getState().searchedTags
+                  : null;
+              if (activePageKey === SEARCH_PAGE_KEY && searchedTags === null) {
+                return { isLoadingPaused: nextPaused };
+              }
+              const nextEagerLoadPageKeys = [
+                ...state.eagerLoadPageKeys.filter(
+                  (key) => key !== activePageKey,
+                ),
+                activePageKey,
+              ].slice(-EAGER_LOAD_PAGE_LIMIT);
               return {
                 isLoadingPaused: nextPaused,
-                eagerLoadPageKeys: [
-                  ...state.eagerLoadPageKeys.filter(
-                    (key) => key !== activePageKey,
-                  ),
-                  activePageKey,
-                ].slice(-EAGER_LOAD_PAGE_LIMIT),
+                eagerLoadPageKeys: nextEagerLoadPageKeys,
+                eagerLoadSearchTags:
+                  activePageKey === SEARCH_PAGE_KEY
+                    ? [...searchedTags!]
+                    : nextEagerLoadPageKeys.includes(SEARCH_PAGE_KEY)
+                      ? state.eagerLoadSearchTags
+                      : null,
               };
             });
             if (!isLoadingPaused) {
@@ -1531,7 +1578,7 @@ export const usePageStore = create<PageState>()(
           },
 
           clearEagerLoadPageKeys: () => {
-            set({ eagerLoadPageKeys: [] });
+            set({ eagerLoadPageKeys: [], eagerLoadSearchTags: null });
           },
         },
       };
@@ -1549,6 +1596,7 @@ export const usePageStore = create<PageState>()(
         activePageKey: state.activePageKey,
         pageType: state.pageType,
         eagerLoadPageKeys: state.eagerLoadPageKeys,
+        eagerLoadSearchTags: state.eagerLoadSearchTags,
       }),
     },
   ),
@@ -1561,13 +1609,23 @@ useApiStore.subscribe((state, prevState) => {
 });
 
 useSearchStore.subscribe((state, prevState) => {
-  if (!areStringArraysEqual(state.searchTags, prevState.searchTags)) {
-    const { eagerLoadPageKeys } = usePageStore.getState();
-    if (eagerLoadPageKeys.includes(SEARCH_PAGE_KEY)) {
+  if (
+    state.searchStatus === "loaded" &&
+    (state.searchedTags !== prevState.searchedTags ||
+      prevState.searchStatus !== "loaded")
+  ) {
+    const { eagerLoadPageKeys, eagerLoadSearchTags } = usePageStore.getState();
+    if (
+      eagerLoadPageKeys.includes(SEARCH_PAGE_KEY) &&
+      (state.searchedTags === null ||
+        eagerLoadSearchTags === null ||
+        !areStringArraysEqual(state.searchedTags, eagerLoadSearchTags))
+    ) {
       usePageStore.setState({
         eagerLoadPageKeys: eagerLoadPageKeys.filter(
           (key) => key !== SEARCH_PAGE_KEY,
         ),
+        eagerLoadSearchTags: null,
       });
     }
   }

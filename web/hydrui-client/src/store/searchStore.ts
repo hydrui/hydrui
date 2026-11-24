@@ -11,6 +11,7 @@ export type SearchStatus = "initial" | "loading" | "loaded";
 
 interface SearchState {
   searchTags: string[];
+  searchedTags: string[] | null;
   searchSort: SortFilesBy;
   searchAscending: boolean;
   searchResults: number[];
@@ -26,7 +27,7 @@ interface SearchState {
     setSearchTags: (tags: string[]) => void;
     setSearchSort: (sort: SortFilesBy) => void;
     setSearchAscending: (ascending: boolean) => void;
-    performSearch: () => Promise<void>;
+    performSearch: (tagsOverride?: string[]) => Promise<void>;
     setAutoSearch: (autoSearch: boolean) => void;
     initializeSearch: (
       tags: string[],
@@ -41,6 +42,7 @@ export const useSearchStore = create<SearchState>()(
   persist(
     (set, get) => ({
       searchTags: [],
+      searchedTags: null,
       searchSort: SortFilesBy.IMPORT_TIME,
       searchAscending: false,
       searchResults: [],
@@ -116,6 +118,7 @@ export const useSearchStore = create<SearchState>()(
           cancelSearch?.();
           set(({ serial }) => ({
             searchTags: [...tags],
+            searchedTags: null,
             searchResults: [],
             searchStatus: "initial",
             searchError: null,
@@ -127,17 +130,19 @@ export const useSearchStore = create<SearchState>()(
           }
         },
 
-        performSearch: async () => {
+        performSearch: async (tagsOverride?: string[]) => {
           const { searchTags, searchSort, searchAscending, cancelSearch } =
             get();
+          const effectiveTags = tagsOverride ?? searchTags;
 
           // Abort existing request, if one exists.
           if (cancelSearch) {
             cancelSearch();
           }
 
-          if (searchTags.length === 0) {
+          if (effectiveTags.length === 0) {
             set(({ serial }) => ({
+              searchedTags: null,
               searchResults: [],
               searchStatus: "loaded",
               cancelSearch: null,
@@ -146,6 +151,7 @@ export const useSearchStore = create<SearchState>()(
             return;
           }
 
+          const queryTags = [...effectiveTags];
           let promise: Promise<SearchFilesResponse> | null = null;
           let rejectPromise: ((reason: unknown) => void) | null = null;
           let abortController: AbortController | null = null;
@@ -172,7 +178,7 @@ export const useSearchStore = create<SearchState>()(
               client
                 .searchFiles(
                   {
-                    tags: searchTags,
+                    tags: queryTags,
                     file_sort_type: searchSort,
                     file_sort_asc: searchAscending,
                   },
@@ -186,6 +192,7 @@ export const useSearchStore = create<SearchState>()(
                 return {};
               }
               return {
+                searchedTags: queryTags,
                 searchResults: response.file_ids,
                 searchStatus: "loaded",
               };
@@ -196,6 +203,7 @@ export const useSearchStore = create<SearchState>()(
                 return {};
               }
               return {
+                searchedTags: null,
                 searchResults: [],
                 searchStatus: "loaded",
                 searchError:
