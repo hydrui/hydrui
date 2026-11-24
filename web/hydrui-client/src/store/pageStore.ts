@@ -430,7 +430,12 @@ export const usePageStore = create<PageState>()(
           }
           return;
         };
+        const requestLoadedFiles: FileMetadata[] = [];
         const getRealizedFiles = (fileIds: number[]) => {
+          const state = get();
+          const isCurrentRequest =
+            state.activePageKey === pageKey &&
+            state.lastRequestId === requestId;
           return fileIds.map((fileId) => {
             const index = fileIdToIndex.get(fileId);
             if (index === undefined) {
@@ -438,7 +443,13 @@ export const usePageStore = create<PageState>()(
                 `File ID not in page: ${fileId}. This is likely a bug.`,
               );
             }
-            const loadedFile = get().loadedFiles[index];
+            const stateIndex = isCurrentRequest
+              ? state.fileIdToIndex.get(fileId)
+              : undefined;
+            const loadedFile =
+              (stateIndex !== undefined
+                ? state.loadedFiles[stateIndex]
+                : undefined) ?? requestLoadedFiles[index];
             if (!loadedFile) {
               throw new Error(
                 `File ID unexpectedly unrealized: ${fileId}. This is likely a bug.`,
@@ -465,7 +476,7 @@ export const usePageStore = create<PageState>()(
           isLoadingFiles: true,
           isLoadingPaused: startPaused,
           isLoadingAwake: !startPaused,
-          loadedFiles: [],
+          loadedFiles: requestLoadedFiles,
           loadedFileCount,
           totalFileCount: fileIds.length,
           currentAbortController: abortController,
@@ -548,6 +559,17 @@ export const usePageStore = create<PageState>()(
               return;
             }
 
+            for (const file of response.metadata) {
+              const index = fileIdToIndex.get(file.file_id);
+              if (index === undefined) {
+                console.warn(
+                  `Hydrus returned unexpected file ID ${file.file_id}`,
+                );
+                continue;
+              }
+              requestLoadedFiles[index] = file;
+            }
+
             // Resolve promise
             resolve();
             chunkToPromise.delete(chunk);
@@ -561,15 +583,13 @@ export const usePageStore = create<PageState>()(
               // This is a potential footgun, since it means that the new state
               // is referentially equal to the old state.
               const loadedFiles = state.loadedFiles;
-              for (const file of response.metadata) {
-                const index = fileIdToIndex.get(file.file_id);
-                if (index === undefined) {
-                  console.warn(
-                    `Hydrus returned unexpected file ID ${file.file_id}`,
-                  );
-                  continue;
+              if (loadedFiles !== requestLoadedFiles) {
+                for (const file of response.metadata) {
+                  const index = fileIdToIndex.get(file.file_id);
+                  if (index !== undefined) {
+                    loadedFiles[index] = file;
+                  }
                 }
-                loadedFiles[index] = file;
               }
               return {
                 loadedFiles,
