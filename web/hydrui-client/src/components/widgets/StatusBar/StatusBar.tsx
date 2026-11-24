@@ -19,6 +19,7 @@ const StatusBar: React.FC = () => {
     error,
     loadedFileCount,
     totalFileCount,
+    metadataLoadController,
     actions: { cancelCurrentPageLoad, setIsLoadingPaused },
   } = usePageStore();
 
@@ -48,7 +49,7 @@ const StatusBar: React.FC = () => {
   return (
     <div className="status-bar">
       <div className="status-bar-info">
-        {isLoadingFiles && !isSearching && (
+        {metadataLoadController && !isSearching && (
           <button
             onClick={handlePauseToggle}
             className="status-bar-pause-button"

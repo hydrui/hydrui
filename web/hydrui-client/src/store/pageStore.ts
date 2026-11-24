@@ -261,7 +261,9 @@ export const usePageStore = create<PageState>()(
             return { isLoadingAwake: false };
           }
           return {
-            ...condenseLoadedFiles(state.loadedFiles),
+            ...(state.metadataLoadController !== null
+              ? condenseLoadedFiles(state.loadedFiles)
+              : {}),
             isLoadingFiles: false,
             isLoadingAwake: false,
           };
@@ -826,7 +828,17 @@ export const usePageStore = create<PageState>()(
             // Only update if we're on the same page.
             if (get().activePageKey !== pageKey) return;
 
-            const requestId = stopActiveMetadataLoad(() => ({}));
+            const requestId = stopActiveMetadataLoad((state) => ({
+              ...(state.metadataLoadController !== null
+                ? condenseLoadedFiles(state.loadedFiles)
+                : {}),
+              ...(type === "hydrus"
+                ? {
+                    isLoadingFiles: true,
+                    isLoadingAwake: true,
+                  }
+                : {}),
+            }));
 
             try {
               // Get the source of files based on page type
@@ -926,11 +938,12 @@ export const usePageStore = create<PageState>()(
               case "hydrus": {
                 const isActive = get().activePageKey === pageKey;
                 const refreshRequestId = isActive
-                  ? stopActiveMetadataLoad(() => ({
+                  ? stopActiveMetadataLoad((state) => ({
+                      ...(state.metadataLoadController !== null
+                        ? condenseLoadedFiles(state.loadedFiles)
+                        : {}),
                       isLoadingFiles: true,
                       isLoadingAwake: true,
-                      loadedFileCount: 0,
-                      totalFileCount: 0,
                     }))
                   : null;
                 try {

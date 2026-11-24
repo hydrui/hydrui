@@ -165,15 +165,13 @@ describe("pageStore metadata loading and refresh", () => {
     expect(usePageStore.getState().fileIds).toEqual([42, 43]);
   });
 
-  it("refreshes a paused Hydrus page, waking the previous load and reloading metadata", async () => {
+  it("condenses paused Hydrus pages and shows loading state across updatePageContents and refreshPage", async () => {
+    const allIds = Array.from({ length: FILE_COUNT }, (_, i) => i + 1);
+    const updateInfoDeferred = deferred<ReturnType<typeof pageInfoResponse>>();
     const getPageInfo = vi
       .spyOn(client, "getPageInfo")
-      .mockResolvedValueOnce(
-        pageInfoResponse(
-          "page-1",
-          Array.from({ length: FILE_COUNT }, (_, i) => i + 1),
-        ),
-      )
+      .mockResolvedValueOnce(pageInfoResponse("page-1", allIds))
+      .mockReturnValueOnce(updateInfoDeferred.promise)
       .mockResolvedValue(pageInfoResponse("page-1", [1, 2]));
     const refreshDeferred = deferred<void>();
     const refreshPage = vi
@@ -187,18 +185,47 @@ describe("pageStore metadata loading and refresh", () => {
     await vi.waitFor(() =>
       expect(usePageStore.getState().isLoadingPaused).toBe(true),
     );
+    await usePageStore
+      .getState()
+      .metadataLoadController!.demandFetchMetadata([FILE_COUNT]);
+    usePageStore.getState().actions.setSelectedFiles("page-1", [1, FILE_COUNT]);
+
+    // Direct updatePageContents condenses sparse slots and marks loading/awake while getPageInfo is pending.
+    const directUpdate = usePageStore
+      .getState()
+      .actions.updatePageContents("page-1", "hydrus");
+    await initialLoad;
+    expect(usePageStore.getState().isLoadingFiles).toBe(true);
+    expect(usePageStore.getState().isLoadingPaused).toBe(false);
+    expect(usePageStore.getState().isLoadingAwake).toBe(true);
+    expect(usePageStore.getState().loadedFileCount).toBeGreaterThan(THRESHOLD);
+    expectDenseState();
+
+    updateInfoDeferred.resolve(pageInfoResponse("page-1", allIds));
+    await vi.waitFor(() =>
+      expect(usePageStore.getState().isLoadingPaused).toBe(true),
+    );
+    await usePageStore
+      .getState()
+      .metadataLoadController!.demandFetchMetadata([FILE_COUNT]);
 
     const refreshPromise = usePageStore
       .getState()
       .actions.refreshPage("page-1", "hydrus");
-    await initialLoad;
+    await directUpdate;
     expect(usePageStore.getState().isLoadingPaused).toBe(false);
     expect(usePageStore.getState().isLoadingAwake).toBe(true);
+    expect(usePageStore.getState().loadedFileCount).toBeGreaterThan(THRESHOLD);
+    expect(usePageStore.getState().selectedFilesByPage["page-1"]).toEqual([
+      1,
+      FILE_COUNT,
+    ]);
+    expectDenseState();
 
     refreshDeferred.resolve();
     await refreshPromise;
     expect(refreshPage).toHaveBeenCalledWith("page-1");
-    expect(getPageInfo).toHaveBeenCalledTimes(3);
+    expect(getPageInfo).toHaveBeenCalledTimes(4);
     expect(usePageStore.getState().fileIds).toEqual([1, 2]);
     expect(usePageStore.getState().isLoadingFiles).toBe(false);
   });
