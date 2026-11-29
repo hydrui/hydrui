@@ -80,10 +80,15 @@ describe("pageStore metadata loading and refresh", () => {
       pageType: "search",
       virtualPages: {},
       virtualPageKeys: [],
+      alwaysEagerLoadPageKeys: [],
       eagerLoadPageKeys: [],
       eagerLoadSearchTags: null,
     });
-    usePreferencesStore.setState({ eagerLoadThreshold: THRESHOLD });
+    usePreferencesStore.setState({
+      eagerLoadThreshold: THRESHOLD,
+      eagerLoadUpToThreshold: true,
+      rememberResumedPages: false,
+    });
     useSearchStore.setState({
       searchTags: ["inbox"],
       searchedTags: ["inbox"],
@@ -236,6 +241,47 @@ describe("pageStore metadata loading and refresh", () => {
     expect(usePageStore.getState().isLoadingFiles).toBe(false);
   });
 
+  it("loads oversized pages on demand unless preloading or a saved page applies", async () => {
+    usePreferencesStore.setState({ eagerLoadUpToThreshold: false });
+
+    const onDemandLoad = startSearchLoad();
+    await vi.waitFor(() =>
+      expect(usePageStore.getState().isLoadingPaused).toBe(true),
+    );
+    expect(client.getFileMetadata).not.toHaveBeenCalled();
+
+    const { actions } = usePageStore.getState();
+    actions.setIsLoadingPaused(false);
+    await onDemandLoad;
+    expect(usePageStore.getState().loadedFileCount).toBe(FILE_COUNT);
+    expect(usePageStore.getState().eagerLoadPageKeys).toEqual([]);
+
+    actions.addEagerLoadPageKey(SEARCH_PAGE_KEY);
+    usePreferencesStore.setState({ rememberResumedPages: true });
+    const savedLoad = startSearchLoad();
+    expect(usePageStore.getState().isLoadingPaused).toBe(false);
+    actions.setIsLoadingPaused(true);
+    expect(usePageStore.getState().alwaysEagerLoadPageKeys).toEqual([
+      SEARCH_PAGE_KEY,
+    ]);
+    actions.setIsLoadingPaused(false);
+    await savedLoad;
+    expect(usePageStore.getState().loadedFileCount).toBe(FILE_COUNT);
+
+    actions.removeEagerLoadPageKey(SEARCH_PAGE_KEY);
+    const loadAfterRemoval = startSearchLoad();
+    await vi.waitFor(() =>
+      expect(usePageStore.getState().isLoadingPaused).toBe(true),
+    );
+    expect(usePageStore.getState().loadedFileCount).toBe(0);
+    actions.cancelCurrentPageLoad();
+    await loadAfterRemoval;
+
+    usePreferencesStore.setState({ eagerLoadThreshold: FILE_COUNT });
+    await startSearchLoad();
+    expect(usePageStore.getState().loadedFileCount).toBe(FILE_COUNT);
+  });
+
   it("pauses at non-chunk-aligned and zero thresholds while serving demandFetchMetadata", async () => {
     const loadPromise = startSearchLoad();
     await vi.waitFor(() => {
@@ -305,6 +351,7 @@ describe("pageStore metadata loading and refresh", () => {
   });
 
   it("binds search exemptions to displayed results, snapshots pause eligibility, and prunes keys on pause, delete, and cap", async () => {
+    usePreferencesStore.setState({ rememberResumedPages: true });
     const loadPromise = startSearchLoad();
     await vi.waitFor(() =>
       expect(usePageStore.getState().isLoadingPaused).toBe(true),
@@ -332,7 +379,7 @@ describe("pageStore metadata loading and refresh", () => {
     expect(usePageStore.getState().eagerLoadPageKeys).toEqual([
       SEARCH_PAGE_KEY,
     ]);
-    usePageStore.getState().actions.clearEagerLoadPageKeys();
+    usePageStore.getState().actions.removeEagerLoadPageKey(SEARCH_PAGE_KEY);
     expect(usePageStore.getState().eagerLoadPageKeys).toEqual([]);
     expect(usePageStore.getState().eagerLoadSearchTags).toBeNull();
     resolveChunk1(
@@ -374,6 +421,8 @@ describe("pageStore metadata loading and refresh", () => {
     for (let i = 1; i <= 55; i++) {
       usePageStore.setState({
         activePageKey: `page-${i}`,
+        isLoadingFiles: true,
+        isLoadingPaused: true,
         totalFileCount: THRESHOLD + 1,
       });
       usePageStore.getState().actions.setIsLoadingPaused(false);
