@@ -431,6 +431,10 @@ function PageViewSettings() {
       setEagerLoadThreshold: setEagerLoadThresholdState,
     },
   } = usePreferencesStore();
+  const eagerLoadPageKeys = usePageStore((state) => state.eagerLoadPageKeys);
+  const clearEagerLoadPageKeys = usePageStore(
+    (state) => state.actions.clearEagerLoadPageKeys,
+  );
 
   const [thumbnailSizeInput, setThumbnailSizeInput] = useState(thumbnailSize);
 
@@ -504,10 +508,34 @@ function PageViewSettings() {
         </div>
         <div>
           <p>
-            When there are greater than {eagerLoadThreshold} files on a page,
-            Hydrui will only load metadata as-needed rather than loading all of
-            it.
+            Hydrui eagerly loads metadata for up to {eagerLoadThreshold} files
+            on a page, then pauses and loads the rest on-demand. If you resume a
+            paused page load, Hydrui will remember this and always eagerly load
+            the entire page.
           </p>
+        </div>
+        {(eagerLoadPageKeys.length == 0 && (
+          <div className="settings-row">
+            <p>
+              Currently, no pages are remembered to eagerly load by default.
+            </p>
+          </div>
+        )) || (
+          <div className="settings-row">
+            <p>
+              Number of pages remembered to eagerly load by default:{" "}
+              {eagerLoadPageKeys.length}
+            </p>
+          </div>
+        )}
+        <div className="settings-row">
+          <PushButton
+            variant="secondary"
+            onClick={clearEagerLoadPageKeys}
+            disabled={eagerLoadPageKeys.length == 0}
+          >
+            Reset remembered pages
+          </PushButton>
         </div>
       </fieldset>
     </>
