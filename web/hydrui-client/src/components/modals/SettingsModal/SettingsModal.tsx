@@ -509,17 +509,34 @@ function PageViewSettings() {
         <div>
           <p>
             Hydrui eagerly loads metadata for up to {eagerLoadThreshold} files
-            on a page, then pauses and loads the rest on demand. Resuming a page
-            loads all of it, and Hydrui remembers that for next time.
+            on a page, then pauses and loads the rest on-demand. If you resume a
+            paused page load, Hydrui will remember this and always eagerly load
+            the entire page.
           </p>
         </div>
-        {eagerLoadPageKeys.length > 0 && (
+        {(eagerLoadPageKeys.length == 0 && (
           <div className="settings-row">
-            <PushButton variant="muted" onClick={clearEagerLoadPageKeys}>
-              Reset remembered pages ({eagerLoadPageKeys.length})
-            </PushButton>
+            <p>
+              Currently, no pages are remembered to eagerly load by default.
+            </p>
+          </div>
+        )) || (
+          <div className="settings-row">
+            <p>
+              Number of pages remembered to eagerly load by default:{" "}
+              {eagerLoadPageKeys.length}
+            </p>
           </div>
         )}
+        <div className="settings-row">
+          <PushButton
+            variant="secondary"
+            onClick={clearEagerLoadPageKeys}
+            disabled={eagerLoadPageKeys.length == 0}
+          >
+            Reset remembered pages
+          </PushButton>
+        </div>
       </fieldset>
     </>
   );
